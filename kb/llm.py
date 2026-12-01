@@ -203,7 +203,7 @@ def _codex_cli(model: str, system: str, prompt: str, max_tokens: int) -> tuple[s
     full = f"Follow these instructions exactly and do not use any tools.\n<system>\n{system}\n</system>\n\n{prompt}"
     with tempfile.NamedTemporaryFile("r", suffix=".txt") as last:
         out = subprocess.run(
-            ["codex", "exec", "--skip-git-repo-check", "-s", "read-only", "-m", model,
+            ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", model,
              "-c", "model_reasoning_effort=low", "-o", last.name, "-"],
             input=full, capture_output=True, text=True, timeout=600, cwd=tempfile.gettempdir())
         if out.returncode != 0:

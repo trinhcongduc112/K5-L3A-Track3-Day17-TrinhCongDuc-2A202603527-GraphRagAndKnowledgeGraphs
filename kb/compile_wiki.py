@@ -87,7 +87,12 @@ def page_notes(page: dict) -> dict:
     ['getting-started']) and facts (list of str) for one page. Use the fast tier.
     Send the page as 'Title / slug / section / markdown (first ~6000 chars)' plus the topic list."""
     # Part 4 — TODO: prompt the fast model with NOTES_SYSTEM, parse JSON, validate topics
-    raise NotImplementedError("TODO(Part 4): prompt the fast model with NOTES_SYSTEM, parse JSON, validate topics")
+    prompt = f"Title: {page['title']}\nSlug: {page['slug']}\nSection: {page['section']}\nTopics: {json.dumps(TOPICS)}\n{page['markdown'][:6000]}"
+    v = llm.parse_json(llm.chat(prompt,system=NOTES_SYSTEM,tier='fast'),default={})
+    if not isinstance(v,dict): v={}
+    topics = v.get('topics'); facts = v.get('facts')
+    topics = list(dict.fromkeys(t for t in topics if isinstance(t,str) and t in TOPICS))[:3] if isinstance(topics,list) else []
+    return dict(summary=str(v.get('summary') or ''), topics=topics or ['examples' if page['section']=='examples' else 'getting-started'], facts=[f for f in facts if isinstance(f,str) and f.strip()][:10] if isinstance(facts,list) else [])
 
 
 def enrich(pages: list[dict]) -> dict[str, dict]:
@@ -116,7 +121,16 @@ def find_near_duplicates(pages: list[dict], threshold: float = 0.5) -> dict[str,
     to keep it fast. Never map a canonical page to something else.
     """
     # Part 4 — TODO: pairwise Jaccard on shingles across sections
-    raise NotImplementedError("TODO(Part 4): pairwise Jaccard on shingles across sections")
+    ordered = sorted(pages,key=lambda p:p['slug'])
+    sets = {p['slug']:shingles(p['markdown']) for p in ordered}
+    out = {}
+    for i,a in enumerate(ordered):
+        if a['slug'] in out: continue
+        for b in ordered[i+1:]:
+            if b['slug'] in out or a['section']==b['section']: continue
+            x,y=sets[a['slug']],sets[b['slug']]
+            if x|y and len(x&y)/len(x|y)>=threshold: out[b['slug']]=a['slug']
+    return out
 
 
 # ------------------------------------------------------------------ 3. compile
@@ -128,7 +142,9 @@ def compile_topic(topic: str, member_facts: list[tuple[str, str]], related_facts
     topic; they are what lets the compiler notice cross-page conflicts. duplicates: [(dup, canonical)].
     """
     # Part 4 — TODO: format the facts by source, call the strong model
-    raise NotImplementedError("TODO(Part 4): format the facts by source, call the strong model")
+    def fmt(facts): return '\n'.join(f'[{s}] {f}' for s,f in facts)
+    prompt = f"Topic: {topic} — {TOPICS.get(topic,topic)}\nMember facts:\n{fmt(member_facts)}\nRelated facts:\n{fmt(related_facts)}\nDuplicates: {duplicates}"
+    return llm.chat(prompt,system=COMPILE_SYSTEM,tier='strong',max_tokens=3000).strip()
 
 
 def build(limit: int | None = None) -> dict:

@@ -45,7 +45,16 @@ def seeds(question: str, g=None, k_pages: int = 3) -> list[str]:
     """
     g = g or graph()
     # Part 6 — TODO: label match in the question + BM25 page seeds
-    raise NotImplementedError("TODO(Part 6): label match in the question + BM25 page seeds")
+    q=canon(question); out=[]
+    for n,d in sorted(g.nodes(data=True),key=lambda x:-len(x[1].get('label',''))):
+        if d.get('type') in ('Page','Section','Object'): continue
+        label=canon(d.get('label',''))
+        if not label or (' ' not in label and len(label)<4): continue
+        if re.search(r'(?<!\w)'+re.escape(label)+r'(?!\w)',q): out.append(n)
+    for c in get_retriever().search(question,k_pages):
+        n='page:'+c['slug']
+        if n in g: out.append(n)
+    return list(dict.fromkeys(out))
 
 
 # --------------------------------------------------------------------------- expand
@@ -56,7 +65,16 @@ def expand(g, start: list[str], hops: int = 2) -> tuple[set[str], list[tuple]]:
     (seeds are always expanded). Returns (visited nodes, list of traversed edges as
     (u, v, data) tuples, each edge once)."""
     # Part 6 — TODO: BFS over in+out edges with relation filter and hub cut-off
-    raise NotImplementedError("TODO(Part 6): BFS over in+out edges with relation filter and hub cut-off")
+    start=set(n for n in start if n in g); visited=set(start); queue=deque((n,0) for n in sorted(start)); edges=[]; seen=set()
+    while queue:
+        n,depth=queue.popleft()
+        if depth>=hops or (n not in start and g.degree(n)>HUB_DEGREE): continue
+        for u,v,k,d in list(g.out_edges(n,keys=True,data=True))+list(g.in_edges(n,keys=True,data=True)):
+            if d.get('relation') in SKIP_RELATIONS: continue
+            if (u,v,k) not in seen: seen.add((u,v,k)); edges.append((u,v,d))
+            other=v if u==n else u
+            if other not in visited: visited.add(other); queue.append((other,depth+1))
+    return visited,edges
 
 
 # --------------------------------------------------------------------------- textualize
@@ -78,7 +96,26 @@ def textualize(g, question: str, nodes: set[str], edges: list[tuple]) -> tuple[s
       Format passages as "[slug] text" so generate() can cite them.
     """
     # Part 6 — TODO: rank + format facts, then attach one passage per top page
-    raise NotImplementedError("TODO(Part 6): rank + format facts, then attach one passage per top page")
+    from collections import Counter
+    from .retriever import BM25
+    qt=set(tokenize(question))
+    kept=sorted((e for e in edges if e[2].get('layer')=='llm' or e[2].get('relation') in ('RELATED','LINKS_TO','MENTIONS')),key=lambda e:-_edge_score(e[2],qt,g,e[0],e[1]))[:MAX_FACTS]
+    counts=Counter(); facts=[]; cited=[]
+    for u,v,d in kept:
+        src=d.get('source',''); ev=d.get('evidence',''); facts.append(f'{_label(g,u)} -[{d["relation"]}]-> {_label(g,v)} [{src}] {ev}')
+        if 'page:'+src in g: counts[src]+=1; cited.append(src)
+        for n in (u,v):
+            if n.startswith('page:'): counts[n[5:]]+=1
+    retr=get_retriever(); candidates={}
+    for c in retr.chunks:
+        if 'page:'+c['slug'] in nodes: candidates.setdefault(c['slug'],[]).append(c)
+    ranked=[]
+    for s,cs in candidates.items():
+        scores=BM25([tokenize(c['text']) for c in cs]).scores(list(qt)); i=max(range(len(cs)),key=lambda i:scores[i]); ranked.append((s,cs[i],scores[i]))
+    ranked.sort(key=lambda x:(-counts[x[0]],-x[2],x[0]))
+    passages=[]
+    for s,c,_ in ranked[:MAX_PAGES]: passages.append(f'[{s}] {c["text"]}'); cited.append(s)
+    return '\n'.join(facts)+'\n\n'+'\n\n'.join(passages),list(dict.fromkeys(cited))
 
 
 # --------------------------------------------------------------------------- answer

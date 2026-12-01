@@ -44,7 +44,7 @@ def page_recall(pages: list[str], gold: list[str]) -> float | None:
     """Fraction of gold pages that appear in `pages`. None when there are no gold pages
     (unanswerable questions), so they do not distort the average."""
     # Part 7 — TODO: recall over gold pages, None for empty gold
-    raise NotImplementedError("TODO(Part 7): recall over gold pages, None for empty gold")
+    return len(set(pages)&set(gold))/len(set(gold)) if gold else None
 
 
 JUDGE_SYSTEM = """You grade answers about a software SDK against a reference answer.
@@ -65,7 +65,17 @@ def judge(q: dict, answer: str) -> dict:
     Shortcut without an LLM call: for an unanswerable question, an answer containing ABSTAIN
     scores 1. Clamp anything unexpected to the nearest allowed value."""
     # Part 7 — TODO: abstention shortcut, prompt, parse, clamp
-    raise NotImplementedError("TODO(Part 7): abstention shortcut, prompt, parse, clamp")
+    import math
+    if q["type"] == "unanswerable" and answer.strip().lower().rstrip(".") == ABSTAIN:
+        return {"score": 1.0, "reason": "Correct abstention"}
+    prompt=f"Question: {q['question']}\nReference: {q['expected']}\nAnswer: {answer}"
+    v=llm.parse_json(llm.chat(prompt,system=JUDGE_SYSTEM,tier='strong'),default={})
+    if not isinstance(v,dict): v={}
+    try:
+        s=float(v.get('score',0))
+        if not math.isfinite(s): s=0
+    except (TypeError,ValueError): s=0
+    return {'score':min((0.0,0.5,1.0),key=lambda a:abs(a-s)), 'reason':str(v.get('reason','Invalid judge response'))}
 
 
 # --------------------------------------------------------------------------- run
@@ -80,7 +90,11 @@ def run_one(system: str, fn, q: dict) -> dict:
         out, error = {"answer": "", "pages": []}, f"{type(e).__name__}: {e}"
     latency = time.perf_counter() - t0
     u = llm.reset_usage()
-    verdict = judge(q, out["answer"]) if not error else {"score": 0.0, "reason": error}
+    try:
+        verdict = judge(q, out["answer"]) if not error else {"score": 0.0, "reason": error}
+    except Exception as exc:
+        error = f"Judge {type(exc).__name__}: {exc}"
+        verdict = {"score": 0.0, "reason": error}
     llm.reset_usage()
     return {"id": q["id"], "type": q["type"], "system": system, "answer": out["answer"],
             "pages": out.get("pages", []), "recall": page_recall(out.get("pages", []), q["gold_pages"]),
@@ -92,6 +106,8 @@ def run_one(system: str, fn, q: dict) -> dict:
             # prices the cost was computed with rather than whatever .env holds at report time.
             "price": {t: list(config.PRICE[t]) for t, (tin, tout) in u.by_tier.items() if tin or tout},
             "steps": out.get("steps"),
+            "sufficient": out.get("sufficient"),
+            "trace": out.get("trace"),
             "context_tokens": out.get("context_tokens")}
 
 
@@ -103,7 +119,8 @@ def run(systems: list[str], ids: list[str] | None = None) -> None:
     questions = [q for q in load_questions() if not ids or q["id"] in ids]
     done = set()
     if RESULTS.exists():
-        done = {(r["system"], r["id"]) for r in map(json.loads, RESULTS.read_text().splitlines())}
+        latest = {(r["system"], r["id"]): r for r in map(json.loads, RESULTS.read_text().splitlines())}
+        done = {key for key, row in latest.items() if not row.get("error")}
     jobs = [(s, q) for s in systems for q in questions if (s, q["id"]) not in done]
     print(f"{len(jobs)} runs to do ({len(done)} already in {RESULTS.name}), {config.WORKERS} workers")
     with RESULTS.open("a") as f:
